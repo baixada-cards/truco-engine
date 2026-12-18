@@ -507,13 +507,21 @@ fn evaluate_root_actions(
     for action in legal_actions {
         let mut next = game.clone();
         next.apply_action(player, action)?;
-        values.push(minimax_hand_value(&next, player)?);
+        // Every root action needs its exact value for the tactical summary.
+        // Start a fresh full-window search so a bound on one root action
+        // cannot be mistaken for the exact value of another.
+        values.push(minimax_hand_value(&next, player, i32::MIN, i32::MAX)?);
     }
 
     Ok(values)
 }
 
-fn minimax_hand_value(game: &Match, player: Player) -> Result<i32, BotError> {
+fn minimax_hand_value(
+    game: &Match,
+    player: Player,
+    mut alpha: i32,
+    mut beta: i32,
+) -> Result<i32, BotError> {
     let Some(current_hand) = game.current_hand() else {
         return Err(BotError::Engine(EngineError::NoActiveHand));
     };
@@ -542,11 +550,18 @@ fn minimax_hand_value(game: &Match, player: Player) -> Result<i32, BotError> {
     for action in game.strategic_legal_actions_for_current_player()? {
         let mut next = game.clone();
         next.apply_action_for_current_player(&action)?;
-        let next_value = minimax_hand_value(&next, player)?;
+        let next_value = minimax_hand_value(&next, player, alpha, beta)?;
         if current_player == player {
             best_value = best_value.max(next_value);
+            alpha = alpha.max(best_value);
         } else {
             best_value = best_value.min(next_value);
+            beta = beta.min(best_value);
+        }
+        // An ancestor has a better or equally good choice already. The
+        // remaining children cannot affect that ancestor's minimax value.
+        if alpha >= beta {
+            break;
         }
     }
 
@@ -613,3 +628,6 @@ impl From<&Card> for CardFace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
