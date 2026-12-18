@@ -250,12 +250,15 @@ fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError
         return Err(EngineError::InvalidInitialState);
     }
     validate_round_leader_chain(state)?;
-    if state.completed_rounds.is_empty()
-        && state
-            .current_round
-            .plays
-            .iter()
-            .any(|play| matches!(play.visibility, Visibility::Down))
+    let first_round_plays = state
+        .completed_rounds
+        .first()
+        .map_or(state.current_round.plays.as_slice(), |round| {
+            round.plays.as_slice()
+        });
+    if first_round_plays
+        .iter()
+        .any(|play| matches!(play.visibility, Visibility::Down))
     {
         return Err(EngineError::InvalidInitialState);
     }

@@ -996,10 +996,10 @@ function validateSharedNormalizedState(state: GameState): void {
   ))) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
-  if (
-    state.completed_rounds.length === 0
-    && state.current_round.plays.some((play) => play.visibility === 'down')
-  ) {
+  const firstRoundPlays = state.completed_rounds.length === 0
+    ? state.current_round.plays
+    : state.completed_rounds[0]?.plays ?? []
+  if (firstRoundPlays.some((play) => play.visibility === 'down')) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
   validateRoundLeaderChain(state)

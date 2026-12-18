@@ -8,7 +8,19 @@ mod support;
 #[test]
 fn json_fixture_corpus_passes_in_process() {
     let fixture_paths = collect_fixture_paths();
-    assert_eq!(fixture_paths.len(), 67, "unexpected fixture corpus size");
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(support::spec_root().join("spec-manifest.json"))
+            .expect("spec manifest should read"),
+    )
+    .expect("spec manifest should parse");
+    let expected_count = manifest["corpora"]["engine"]["count"]
+        .as_u64()
+        .expect("engine fixture count should exist");
+    assert_eq!(
+        fixture_paths.len() as u64,
+        expected_count,
+        "unexpected fixture corpus size"
+    );
 
     let mut failures = Vec::new();
     for path in fixture_paths {
