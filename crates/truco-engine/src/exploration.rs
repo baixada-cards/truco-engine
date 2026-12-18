@@ -278,7 +278,7 @@ fn resolve_active_hand_ranges(
                 hidden_ranges.player(*player),
                 current_hand.state.hands.player(*player),
                 &current_hand.state.turnup,
-            )?;
+            );
 
             for hand_candidate in hand_candidates {
                 private_candidates.push(WeightedResolvedPrivateState {
@@ -338,6 +338,7 @@ fn resolve_active_hand_ranges(
         0,
         &completed_candidate_map,
         &mut completed_assignment,
+        1,
         &mut weighted_completed_assignments,
     );
 
@@ -509,10 +510,7 @@ fn resolve_pending_hand_spec(
         &mut weighted_assignments,
     );
     if weighted_assignments.is_empty() {
-        weighted_assignments.push(WeightedAssignment {
-            weight: 1,
-            assignments: HashMap::new(),
-        });
+        return Err(ExplorationError::NoRangeCandidates);
     }
 
     let mut rng = seed.map(seed_to_rng).unwrap_or_else(StdRng::from_entropy);
@@ -702,7 +700,7 @@ fn build_hand_candidates(
     override_spec: Option<&PlayerRangeSpec>,
     fixed_hand: &[Card],
     turnup: &Turnup,
-) -> Result<Vec<WeightedResolvedHand>, ExplorationError> {
+) -> Vec<WeightedResolvedHand> {
     if let Some(spec) = override_spec {
         let mut weighted_hands = Vec::new();
         for option in &spec.weighted_hands {
@@ -717,16 +715,15 @@ fn build_hand_candidates(
                 });
             }
         }
-        if weighted_hands.is_empty() {
-            return Err(ExplorationError::NoRangeCandidates);
-        }
-        return Ok(weighted_hands);
+        // This hidden-play candidate can have no compatible hand even when
+        // another candidate does. The caller checks the combined candidates.
+        return weighted_hands;
     }
 
-    Ok(vec![WeightedResolvedHand {
+    vec![WeightedResolvedHand {
         weight: 1,
         cards: fixed_hand.iter().map(CardFace::from).collect(),
-    }])
+    }]
 }
 
 fn sample_uniform_hand(
@@ -812,8 +809,11 @@ fn hand_pattern_matches(pattern: &HandPattern, cards: &[CardFace], turnup: &Turn
             }
             let mut expected = expected.clone();
             let mut actual = cards.to_vec();
-            expected.sort_by_key(|card| strength_key(card, turnup));
-            actual.sort_by_key(|card| strength_key(card, turnup));
+            // Plain cards of equal rank may tie in strength, but their
+            // different suits must be distinguished when comparing sets.
+            let face_key = |card: &CardFace| (card.rank.index(), card.suit.manilha_strength());
+            expected.sort_by_key(face_key);
+            actual.sort_by_key(face_key);
             expected == actual
         }
         HandPattern::Ordered { slots } => {
@@ -994,17 +994,10 @@ fn build_completed_assignments(
     index: usize,
     candidate_map: &HashMap<CompletedHiddenPlayTarget, Vec<WeightedResolvedCompletedHiddenPlay>>,
     current: &mut HashMap<CompletedHiddenPlayTarget, CardFace>,
+    weight: u64,
     out: &mut Vec<WeightedCompletedAssignment>,
 ) {
     if index == targets.len() {
-        let weight = current.iter().fold(1_u64, |acc, (target, card)| {
-            let candidate_weight = candidate_map
-                .get(target)
-                .and_then(|candidates| candidates.iter().find(|candidate| candidate.card == *card))
-                .map(|candidate| candidate.weight)
-                .unwrap_or(1);
-            acc.saturating_mul(candidate_weight)
-        });
         out.push(WeightedCompletedAssignment {
             weight,
             assignments: current.clone(),
@@ -1022,7 +1015,14 @@ fn build_completed_assignments(
             continue;
         }
         current.insert(target, candidate.card.clone());
-        build_completed_assignments(targets, index + 1, candidate_map, current, out);
+        build_completed_assignments(
+            targets,
+            index + 1,
+            candidate_map,
+            current,
+            weight.saturating_mul(candidate.weight),
+            out,
+        );
         current.remove(&target);
     }
 }
@@ -1099,3 +1099,6 @@ fn seed_to_rng(seed: u64) -> StdRng {
     bytes[..8].copy_from_slice(&seed.to_le_bytes());
     StdRng::from_seed(bytes)
 }
+
+#[cfg(test)]
+mod tests;
