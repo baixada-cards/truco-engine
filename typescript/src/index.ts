@@ -797,6 +797,9 @@ function executeFixtureStep(engine: Engine, step: FixtureStep): void {
 
 function normalizeState(input: GameState): GameState {
   const state = clone(input)
+  if (state.last_raised_by != null && !isPlayer(state.last_raised_by)) {
+    throw new TrucoEngineError('INVALID_INITIAL_STATE')
+  }
   if (state.last_raised_by == null) {
     state.last_raised_by = state.pending_raise?.raised_by ?? null
   }
@@ -808,6 +811,9 @@ function normalizeState(input: GameState): GameState {
     const hand = mutablePlayerHand(state, play.player)
     const index = hand.findIndex((card) => card.id === play.card.id)
     if (index >= 0) {
+      if (hand[index]!.rank !== play.card.rank || hand[index]!.suit !== play.card.suit) {
+        throw new TrucoEngineError('INVALID_INITIAL_STATE')
+      }
       hand.splice(index, 1)
     }
   }
@@ -842,7 +848,7 @@ function validateNormalizedState(state: GameState): void {
   // Raises are forbidden for the whole hand whenever any player is on 11,
   // and a one-player-at-11 hand is worth 1 only while the decision is open
   // (accepting makes it 3; folding ends it).
-  if (scoreTriggersElevenHand(state.score) && state.pending_raise != null) {
+  if (scoreTriggersElevenHand(state.score) && (state.pending_raise != null || state.last_raised_by != null)) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
   if (elevenHandDecisionPlayer(state.score) != null) {
@@ -871,8 +877,17 @@ function validateNormalizedState(state: GameState): void {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
 
+  const actor = firstPlay == null ? expectedLeader : otherPlayer(expectedLeader)
+  const opening = state.completed_rounds.length === 0 && firstPlay == null
+  const accepted = RAISE_LADDER.findIndex(value => value === state.hand_value)
   const pendingRaise = state.pending_raise
   if (pendingRaise != null) {
+    // Counteroffers alternate from the player whose card turn is suspended.
+    const previous = RAISE_LADDER.findIndex(value => value === pendingRaise.previous_value)
+    const bidder = (previous - accepted) % 2 === 0 ? actor : otherPlayer(actor)
+    if (pendingRaise.raised_by !== bidder || (opening && accepted % 2 === 1)) {
+      throw new TrucoEngineError('INVALID_INITIAL_STATE')
+    }
     if (!raiseValueReachableFrom(state.hand_value, pendingRaise.previous_value)) {
       throw new TrucoEngineError('INVALID_INITIAL_STATE')
     }
@@ -892,6 +907,13 @@ function validateNormalizedState(state: GameState): void {
     }
   } else if (state.last_raised_by == null && !scoreTriggersElevenHand(state.score)) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
+  }
+
+  if (opening && pendingRaise == null && accepted > 0 && !scoreTriggersElevenHand(state.score)) {
+    const last = accepted % 2 === 1 ? actor : otherPlayer(actor)
+    if (state.last_raised_by !== last) {
+      throw new TrucoEngineError('INVALID_INITIAL_STATE')
+    }
   }
 
   const decision = state.pending_decision
