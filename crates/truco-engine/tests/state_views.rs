@@ -867,3 +867,136 @@ fn rejects_conflicting_copy_of_current_play_in_hand() {
         EngineError::InvalidInitialState
     );
 }
+
+#[test]
+fn rejects_unreachable_accepted_and_pending_bids_before_first_play() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::Raise { to: 3 })
+        .unwrap();
+    let mut pending = engine.export_state();
+    pending.state.last_raised_by = Some(1);
+    pending.state.pending_raise.as_mut().unwrap().raised_by = 1;
+    pending.state.next_player = Some(0);
+    assert_eq!(
+        Engine::from_exported_state(pending).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+
+    engine
+        .apply_action_for_current_player(&Action::AcceptRaise)
+        .unwrap();
+    let mut accepted = engine.export_state();
+    accepted.state.last_raised_by = Some(1);
+    assert_eq!(
+        Engine::from_exported_state(accepted).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+
+    let mut requires_illegal_reraise = engine.export_state();
+    requires_illegal_reraise.state.pending_raise = Some(truco_engine::PendingRaise {
+        raised_by: 0,
+        previous_value: 3,
+        to: 6,
+    });
+    requires_illegal_reraise.state.next_player = Some(1);
+    assert_eq!(
+        Engine::from_exported_state(requires_illegal_reraise).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn rejects_wrong_bidder_after_current_lead() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::PlayFaceUp {
+            card_id: "p0c0".into(),
+        })
+        .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::Raise { to: 3 })
+        .unwrap();
+    let mut pending = engine.export_state();
+    assert!(Engine::from_exported_state(pending.clone()).is_ok());
+    pending.state.last_raised_by = Some(0);
+    pending.state.pending_raise.as_mut().unwrap().raised_by = 0;
+    pending.state.next_player = Some(1);
+    assert_eq!(
+        Engine::from_exported_state(pending).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn rejects_terminal_award_without_reachable_final_action() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    for action in [
+        Action::Raise { to: 3 },
+        Action::Raise { to: 6 },
+        Action::Raise { to: 9 },
+        Action::Raise { to: 12 },
+        Action::AcceptRaise,
+        Action::ConcedeHand,
+    ] {
+        engine.apply_action_for_current_player(&action).unwrap();
+    }
+    let mut exported = engine.export_state();
+    assert!(Engine::from_exported_state(exported.clone()).is_ok());
+    assert_eq!(exported.hand_winner, Some(1));
+    exported.hand_winner = Some(0);
+    exported.match_winner = Some(0);
+    exported.state.score = Score { zero: 12, one: 0 };
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn rejects_terminal_stake_without_reachable_prior_score() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 11, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::AcceptEleven)
+        .unwrap();
+    for card_id in ["p0c0", "p1c1", "p0c1", "p1c2"] {
+        engine
+            .apply_action_for_current_player(&Action::PlayFaceUp {
+                card_id: card_id.into(),
+            })
+            .unwrap();
+    }
+    let mut exported = engine.export_state();
+    assert!(Engine::from_exported_state(exported.clone()).is_ok());
+    assert_eq!(exported.hand_winner, Some(0));
+    exported.match_winner = None;
+    exported.state.score = Score { zero: 3, one: 0 };
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
