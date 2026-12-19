@@ -7,20 +7,19 @@ use crate::state::Visibility;
 use crate::{Card, EngineError, GameState, Player, INITIAL_HAND_VALUE, MATCH_TARGET, RAISE_LADDER};
 
 pub fn validate_state(state: &GameState) -> Result<(), EngineError> {
-    let state = normalize_state(state.clone());
+    let state = normalize_state(state.clone())?;
     validate_normalized_state(&state)
 }
 
-pub(crate) fn validate_exported_engine_state(
+pub(crate) fn validate_exported_normalized_state(
     state: &GameState,
     hand_winner: Option<Player>,
     match_winner: Option<Player>,
 ) -> Result<(), EngineError> {
-    let state = normalize_state(state.clone());
     if let Some(winner) = hand_winner {
-        validate_finished_normalized_state(&state, winner, match_winner)
+        validate_finished_normalized_state(state, winner, match_winner)
     } else {
-        validate_normalized_state(&state)?;
+        validate_normalized_state(state)?;
         if score_winner(&state.score).is_some() || match_winner.is_some() {
             return Err(EngineError::InvalidInitialState);
         }
@@ -28,7 +27,8 @@ pub(crate) fn validate_exported_engine_state(
     }
 }
 
-pub(crate) fn normalize_state(mut state: GameState) -> GameState {
+pub(crate) fn normalize_state(mut state: GameState) -> Result<GameState, EngineError> {
+    validate_state_players(&state)?;
     if state.last_raised_by.is_none() {
         state.last_raised_by = state
             .pending_raise
@@ -43,7 +43,6 @@ pub(crate) fn normalize_state(mut state: GameState) -> GameState {
         .current_round
         .plays
         .iter()
-        .filter(|play| is_player(play.player))
         .map(|play| (play.player, play.card.id.clone()))
         .collect();
     for (player, card_id) in played_cards {
@@ -52,7 +51,7 @@ pub(crate) fn normalize_state(mut state: GameState) -> GameState {
             hand.remove(index);
         }
     }
-    state
+    Ok(state)
 }
 
 pub(crate) fn player_hand_mut(
@@ -86,7 +85,9 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
     // Raises are forbidden for the whole hand whenever any player is on 11,
     // and a one-player-at-11 hand is worth 1 only while the decision is open
     // (accepting makes it 3; folding ends it).
-    if score_triggers_eleven_hand(&state.score) && state.pending_raise.is_some() {
+    if score_triggers_eleven_hand(&state.score)
+        && (state.pending_raise.is_some() || state.last_raised_by.is_some())
+    {
         return Err(EngineError::InvalidInitialState);
     }
     if eleven_hand_decision_player(&state.score).is_some() {
@@ -113,9 +114,6 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
 
     if let Some(pending_raise) = &state.pending_raise {
         if !raise_value_reachable_from(state.hand_value, pending_raise.previous_value) {
-            return Err(EngineError::InvalidInitialState);
-        }
-        if !is_player(pending_raise.raised_by) {
             return Err(EngineError::InvalidInitialState);
         }
         if state.last_raised_by != Some(pending_raise.raised_by) {
@@ -200,9 +198,35 @@ fn validate_finished_normalized_state(
         &state.completed_rounds,
         first_round_leader(state.dealer, &state.completed_rounds),
     ) {
-        if resolved_winner != hand_winner {
+        if resolved_winner != hand_winner || !state.current_round.plays.is_empty() {
             return Err(EngineError::InvalidInitialState);
         }
+    }
+
+    let (winner_score, loser_score) = if hand_winner == 0 {
+        (state.score.zero, state.score.one)
+    } else {
+        (state.score.one, state.score.zero)
+    };
+    // The winner receives at least the accepted stake, including when a
+    // player folds a re-raise. The loser was below the match target when
+    // the hand began and receives no points from this hand.
+    if winner_score < state.hand_value || loser_score >= MATCH_TARGET {
+        return Err(EngineError::InvalidInitialState);
+    }
+
+    // The loser's score is unchanged by the award. If they were on eleven,
+    // raises were forbidden from the start of the hand. A one-point finish
+    // can only be the pre-play decision, with the winner starting below 11.
+    if loser_score == MATCH_TARGET - 1
+        && (state.hand_value > ELEVEN_AUTO_HAND_VALUE
+            || state.last_raised_by.is_some()
+            || (state.hand_value == INITIAL_HAND_VALUE
+                && (!state.completed_rounds.is_empty()
+                    || !state.current_round.plays.is_empty()
+                    || winner_score >= MATCH_TARGET)))
+    {
+        return Err(EngineError::InvalidInitialState);
     }
 
     if match_winner != score_winner(&state.score) {
@@ -212,16 +236,40 @@ fn validate_finished_normalized_state(
     Ok(())
 }
 
-fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError> {
+/// Check player identifiers before normalization can discard any metadata or
+/// use a player to index a hand.
+fn validate_state_players(state: &GameState) -> Result<(), EngineError> {
     if !is_player(state.dealer)
         || !is_player(state.current_round.leader)
         || state.next_player.is_some_and(|player| !is_player(player))
         || state
             .last_raised_by
             .is_some_and(|player| !is_player(player))
+        || state
+            .pending_raise
+            .as_ref()
+            .is_some_and(|raise| !is_player(raise.raised_by))
+        || state
+            .pending_decision
+            .as_ref()
+            .is_some_and(|decision| !is_player(decision.player))
+        || state
+            .current_round
+            .plays
+            .iter()
+            .any(|play| !is_player(play.player))
+        || state.completed_rounds.iter().any(|round| {
+            !is_player(round.leader)
+                || round.winner.is_some_and(|winner| !is_player(winner))
+                || round.plays.iter().any(|play| !is_player(play.player))
+        })
     {
         return Err(EngineError::InvalidInitialState);
     }
+    Ok(())
+}
+
+fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError> {
     if state.score.zero > MATCH_TARGET || state.score.one > MATCH_TARGET {
         return Err(EngineError::InvalidInitialState);
     }
@@ -235,18 +283,20 @@ fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError
         return Err(EngineError::InvalidInitialState);
     }
     if state
-        .current_round
-        .plays
+        .completed_rounds
         .iter()
-        .any(|play| !is_player(play.player))
+        .any(|round| !valid_completed_round_history(round, state))
     {
         return Err(EngineError::InvalidInitialState);
     }
-    if state.completed_rounds.iter().any(|round| {
-        !is_player(round.leader)
-            || round.winner.is_some_and(|winner| !is_player(winner))
-            || !valid_completed_round_history(round, state)
-    }) {
+    // A hand cannot produce a third round if the first two already decided it.
+    if state.completed_rounds.len() == 3
+        && decide_hand_winner(
+            &state.completed_rounds[..2],
+            state.completed_rounds[0].leader,
+        )
+        .is_some()
+    {
         return Err(EngineError::InvalidInitialState);
     }
     validate_round_leader_chain(state)?;

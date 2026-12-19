@@ -1,6 +1,8 @@
 use serde_json::json;
+use truco_engine::state::Visibility;
 use truco_engine::{
-    Action, ApiMatch, Engine, Hands, Match, MatchConfig, Rank, Score, Suit, Turnup,
+    validate_state, Action, ApiMatch, CompletedRound, Engine, EngineError, Hands, Match,
+    MatchConfig, PlayedCard, Rank, Score, Suit, Turnup,
 };
 
 fn sample_turnup() -> Turnup {
@@ -672,4 +674,167 @@ fn accepted_raise_state_round_trips_after_split_rounds_reach_the_third_trick() {
             .leader,
         1
     );
+}
+
+#[test]
+fn rejects_invalid_player_before_normalizing_initial_stake() {
+    let engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .expect("engine should initialize");
+    let mut exported = engine.export_state();
+    exported.state.last_raised_by = Some(2);
+    assert_eq!(
+        validate_state(&exported.state),
+        Err(EngineError::InvalidInitialState)
+    );
+    assert_eq!(
+        Engine::from_state(exported.state.clone()).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn rejects_finished_hand_without_award_and_with_decided_loser() {
+    let mut game = Match::new(1, Score { zero: 0, one: 0 }).unwrap();
+    game.start_hand(sample_turnup(), sample_hands()).unwrap();
+    let mut exported = game.export_state();
+    exported.next_dealer = 0;
+    let hand = exported.current_hand.as_mut().unwrap();
+    hand.state.next_player = None;
+    hand.hand_winner = Some(0);
+    assert_eq!(
+        Match::from_state(exported.clone()).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+
+    exported.score = Score { zero: 1, one: 12 };
+    exported.winner = Some(1);
+    let hand = exported.current_hand.as_mut().unwrap();
+    hand.state.score = exported.score.clone();
+    hand.match_winner = Some(1);
+    assert_eq!(
+        Match::from_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn rejects_play_after_early_hand_resolution() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    for card_id in ["p0c0", "p1c1", "p0c1", "p1c2"] {
+        engine
+            .apply_action_for_current_player(&Action::PlayFaceUp {
+                card_id: card_id.into(),
+            })
+            .unwrap();
+    }
+    assert_eq!(engine.hand_winner(), Some(0));
+    let mut exported = engine.export_state();
+    let zero = PlayedCard {
+        player: 0,
+        visibility: Visibility::Up,
+        card: exported.state.hands.zero.remove(0),
+    };
+    exported.state.current_round.plays.push(zero.clone());
+    assert_eq!(
+        Engine::from_exported_state(exported.clone()).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+    let one = PlayedCard {
+        player: 1,
+        visibility: Visibility::Up,
+        card: exported.state.hands.one.remove(0),
+    };
+    exported.state.current_round.plays.clear();
+    exported.state.completed_rounds.push(CompletedRound {
+        leader: 0,
+        winner: Some(1),
+        plays: smallvec::smallvec![zero, one],
+    });
+    exported.state.current_round.leader = 1;
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn rejects_raise_metadata_in_accepted_eleven_hand() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 11, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::AcceptEleven)
+        .unwrap();
+    let mut exported = engine.export_state();
+    exported.state.last_raised_by = Some(0);
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn finished_eleven_fold_restores_but_play_history_cannot_accompany_it() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 11, one: 10 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::FoldEleven)
+        .unwrap();
+    let mut exported = engine.export_state();
+    assert!(Engine::from_exported_state(exported.clone()).is_ok());
+    exported.state.current_round.plays.push(PlayedCard {
+        player: 0,
+        visibility: Visibility::Up,
+        card: exported.state.hands.zero.remove(0),
+    });
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn folding_reraise_can_award_more_than_current_accepted_stake() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    for action in [
+        Action::Raise { to: 3 },
+        Action::Raise { to: 6 },
+        Action::Fold,
+    ] {
+        engine.apply_action_for_current_player(&action).unwrap();
+    }
+    let exported = engine.export_state();
+    assert_eq!(exported.state.hand_value, 1);
+    assert_eq!(exported.state.score, Score { zero: 0, one: 3 });
+    assert!(Engine::from_exported_state(exported).is_ok());
 }
