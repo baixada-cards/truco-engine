@@ -767,6 +767,13 @@ fn rejects_play_after_early_hand_resolution() {
     });
     exported.state.current_round.leader = 1;
     assert_eq!(
+        Engine::from_exported_state(exported.clone()).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+    for round in &mut exported.state.completed_rounds {
+        round.plays.clear();
+    }
+    assert_eq!(
         Engine::from_exported_state(exported).unwrap_err(),
         EngineError::InvalidInitialState
     );
@@ -997,6 +1004,202 @@ fn rejects_terminal_stake_without_reachable_prior_score() {
     exported.state.score = Score { zero: 3, one: 0 };
     assert_eq!(
         Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn abbreviated_rounds_preserve_pending_fold_and_match_end() {
+    let mut game = Match::new(1, Score { zero: 2, one: 9 }).unwrap();
+    game.start_hand(sample_turnup(), sample_hands()).unwrap();
+    for action in [
+        Action::PlayFaceUp {
+            card_id: "p0c0".into(),
+        },
+        Action::PlayFaceUp {
+            card_id: "p1c1".into(),
+        },
+        Action::PlayFaceDown {
+            card_id: "p0c1".into(),
+        },
+        Action::PlayFaceUp {
+            card_id: "p1c0".into(),
+        },
+        Action::PlayFaceDown {
+            card_id: "p1c2".into(),
+        },
+        Action::Raise { to: 3 },
+        Action::Raise { to: 6 },
+    ] {
+        game.apply_action_for_current_player(&action).unwrap();
+    }
+    let full = game.export_state();
+    let mut finished = game.clone();
+    finished
+        .apply_action_for_current_player(&Action::Fold)
+        .unwrap();
+    assert_eq!(finished.score(), &Score { zero: 2, one: 12 });
+    assert_eq!(finished.winner(), Some(1));
+
+    for omitted in [1, 2, 3] {
+        let mut abbreviated = full.clone();
+        let hand = &mut abbreviated.current_hand.as_mut().unwrap().state;
+        for (index, round) in hand.completed_rounds.iter_mut().enumerate() {
+            if omitted & (1 << index) != 0 {
+                round.plays.clear();
+            }
+        }
+        let mut restored = Match::from_state(abbreviated).unwrap();
+        assert_eq!(restored.public_view(), game.public_view());
+        assert_eq!(
+            restored.player_view(0).unwrap(),
+            game.player_view(0).unwrap()
+        );
+        assert_eq!(
+            restored.player_view(1).unwrap(),
+            game.player_view(1).unwrap()
+        );
+        assert_eq!(
+            restored.legal_actions_for_current_player().unwrap(),
+            game.legal_actions_for_current_player().unwrap()
+        );
+        restored
+            .apply_action_for_current_player(&Action::Fold)
+            .unwrap();
+        assert_eq!(restored.public_view(), finished.public_view());
+        let terminal_restore = Match::from_state(restored.export_state()).unwrap();
+        assert_eq!(terminal_restore.public_view(), finished.public_view());
+        assert_eq!(
+            terminal_restore.dealer_for_next_hand(),
+            finished.dealer_for_next_hand()
+        );
+    }
+
+    // A completed round may omit both plays or supply both, but one supplied
+    // play is not an abbreviated round. The known summary also constrains
+    // the next leader when its private cards have been omitted.
+    let mut malformed = full.clone();
+    let hand = &mut malformed.current_hand.as_mut().unwrap().state;
+    hand.completed_rounds[0].plays.clear();
+    hand.completed_rounds[1].plays.pop();
+    assert_eq!(
+        Match::from_state(malformed).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+
+    let mut malformed = full;
+    let hand = &mut malformed.current_hand.as_mut().unwrap().state;
+    hand.completed_rounds[0].plays.clear();
+    hand.completed_rounds[0].winner = Some(1);
+    assert_eq!(
+        Match::from_state(malformed).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn twelve_point_fixture_bid_histories_have_legal_replay_witnesses() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    for to in [3, 6, 9] {
+        engine
+            .apply_action_for_current_player(&Action::Raise { to })
+            .unwrap();
+    }
+
+    // Before the opening card, seat zero has proposed nine. Seat one can
+    // propose twelve, so accepting records seat one as the last raiser.
+    let mut accepted = engine.clone();
+    accepted
+        .apply_action_for_current_player(&Action::Raise { to: 12 })
+        .unwrap();
+    accepted
+        .apply_action_for_current_player(&Action::AcceptRaise)
+        .unwrap();
+    assert_eq!(accepted.current_player(), Some(0));
+    assert_eq!(accepted.state().hand_value, 12);
+    assert_eq!(accepted.state().last_raised_by, Some(1));
+    assert_eq!(
+        accepted.apply_action_for_current_player(&Action::Raise { to: 12 }),
+        Err(EngineError::RaiseNotAllowed)
+    );
+    let mut accepted_save = accepted.export_state();
+    assert!(Engine::from_exported_state(accepted_save.clone()).is_ok());
+    accepted_save.state.last_raised_by = Some(0);
+    assert_eq!(
+        Engine::from_exported_state(accepted_save).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+
+    // If nine was accepted earlier and seat zero has now led a card,
+    // the ordinary turn belongs to seat one, who can newly ask for twelve.
+    engine
+        .apply_action_for_current_player(&Action::AcceptRaise)
+        .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::PlayFaceUp {
+            card_id: "p0c0".into(),
+        })
+        .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::Raise { to: 12 })
+        .unwrap();
+    assert_eq!(engine.current_player(), Some(0));
+    assert_eq!(engine.state().hand_value, 9);
+    assert_eq!(engine.state().pending_raise.as_ref().unwrap().raised_by, 1);
+    assert_eq!(
+        engine.apply_action_for_current_player(&Action::Raise { to: 12 }),
+        Err(EngineError::RaiseNotAllowed)
+    );
+    let mut pending_save = engine.export_state();
+    assert!(Engine::from_exported_state(pending_save.clone()).is_ok());
+    pending_save.state.pending_raise.as_mut().unwrap().raised_by = 0;
+    pending_save.state.last_raised_by = Some(0);
+    pending_save.state.next_player = Some(1);
+    assert_eq!(
+        Engine::from_exported_state(pending_save).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}
+
+#[test]
+fn invalid_bid_history_precedes_already_decided_live_hand_error() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    for card_id in ["p0c0", "p1c1", "p0c1", "p1c2"] {
+        engine
+            .apply_action_for_current_player(&Action::PlayFaceUp {
+                card_id: card_id.into(),
+            })
+            .unwrap();
+    }
+    let mut contradicted = engine.export_state().state;
+    contradicted.score = Score { zero: 0, one: 0 };
+    contradicted.next_player = Some(0);
+    assert_eq!(
+        Engine::from_state(contradicted.clone()).unwrap_err(),
+        EngineError::HandAlreadyDecided
+    );
+    // A fresh pending raise from seat one cannot be reached at this card turn.
+    // Bidding validation must reject it before reporting the decided rounds.
+    contradicted.pending_raise = Some(truco_engine::PendingRaise {
+        raised_by: 1,
+        previous_value: 1,
+        to: 3,
+    });
+    contradicted.last_raised_by = Some(1);
+    assert_eq!(
+        Engine::from_state(contradicted).unwrap_err(),
         EngineError::InvalidInitialState
     );
 }
