@@ -168,3 +168,27 @@ fn match_requires_active_hand_for_delegated_actions() {
 
     assert_eq!(error, EngineError::NoActiveHand);
 }
+
+#[test]
+fn rejects_invalid_scores_even_without_a_current_hand() {
+    for (score, winner) in [
+        (Score { zero: 13, one: 0 }, Some(0)),
+        (Score { zero: 0, one: 13 }, Some(1)),
+        (Score { zero: 12, one: 12 }, Some(0)),
+    ] {
+        assert_eq!(
+            Match::new(1, score.clone()).unwrap_err(),
+            EngineError::InvalidInitialState
+        );
+        let exported = truco_engine::MatchState {
+            next_dealer: 1,
+            score,
+            winner,
+            current_hand: None,
+        };
+        assert_eq!(
+            Match::from_state(exported).unwrap_err(),
+            EngineError::InvalidInitialState
+        );
+    }
+}

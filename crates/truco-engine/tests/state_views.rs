@@ -838,3 +838,32 @@ fn folding_reraise_can_award_more_than_current_accepted_stake() {
     assert_eq!(exported.state.score, Score { zero: 0, one: 3 });
     assert!(Engine::from_exported_state(exported).is_ok());
 }
+
+#[test]
+fn rejects_conflicting_copy_of_current_play_in_hand() {
+    let mut engine = Engine::new_hand(
+        1,
+        Score { zero: 0, one: 0 },
+        sample_turnup(),
+        sample_hands(),
+    )
+    .unwrap();
+    engine
+        .apply_action_for_current_player(&Action::PlayFaceUp {
+            card_id: "p0c0".into(),
+        })
+        .unwrap();
+    let mut exported = engine.export_state();
+    let played = exported.state.current_round.plays[0].card.clone();
+    exported.state.hands.zero.push(played);
+    assert!(Engine::from_exported_state(exported.clone()).is_ok());
+    exported.state.hands.zero.last_mut().unwrap().rank = Rank::King;
+    assert_eq!(
+        validate_state(&exported.state),
+        Err(EngineError::InvalidInitialState)
+    );
+    assert_eq!(
+        Engine::from_exported_state(exported).unwrap_err(),
+        EngineError::InvalidInitialState
+    );
+}

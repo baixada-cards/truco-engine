@@ -4,7 +4,9 @@ use crate::rules::{
     score_triggers_eleven_hand, score_winner, starting_hand_value, ELEVEN_AUTO_HAND_VALUE,
 };
 use crate::state::Visibility;
-use crate::{Card, EngineError, GameState, Player, INITIAL_HAND_VALUE, MATCH_TARGET, RAISE_LADDER};
+use crate::{
+    Card, EngineError, GameState, Player, Score, INITIAL_HAND_VALUE, MATCH_TARGET, RAISE_LADDER,
+};
 
 pub fn validate_state(state: &GameState) -> Result<(), EngineError> {
     let state = normalize_state(state.clone())?;
@@ -39,15 +41,18 @@ pub(crate) fn normalize_state(mut state: GameState) -> Result<GameState, EngineE
         state.last_raised_by = None;
     }
 
-    let played_cards: Vec<(Player, std::sync::Arc<str>)> = state
+    let played_cards: Vec<(Player, Card)> = state
         .current_round
         .plays
         .iter()
-        .map(|play| (play.player, play.card.id.clone()))
+        .map(|play| (play.player, play.card.clone()))
         .collect();
-    for (player, card_id) in played_cards {
+    for (player, played_card) in played_cards {
         let hand = player_hand_mut(&mut state, player);
-        if let Some(index) = hand.iter().position(|card| card.id == card_id) {
+        if let Some(index) = hand.iter().position(|card| card.id == played_card.id) {
+            if hand[index] != played_card {
+                return Err(EngineError::InvalidInitialState);
+            }
             hand.remove(index);
         }
     }
@@ -269,10 +274,18 @@ fn validate_state_players(state: &GameState) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError> {
-    if state.score.zero > MATCH_TARGET || state.score.one > MATCH_TARGET {
+pub(crate) fn validate_score(score: &Score) -> Result<(), EngineError> {
+    if score.zero > MATCH_TARGET
+        || score.one > MATCH_TARGET
+        || (score.zero == MATCH_TARGET && score.one == MATCH_TARGET)
+    {
         return Err(EngineError::InvalidInitialState);
     }
+    Ok(())
+}
+
+fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError> {
+    validate_score(&state.score)?;
     if !RAISE_LADDER.contains(&state.hand_value) {
         return Err(EngineError::InvalidInitialState);
     }
