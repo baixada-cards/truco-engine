@@ -149,6 +149,10 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
         }
     }
 
+    if !live_bidding_reachable(state) {
+        return Err(EngineError::InvalidInitialState);
+    }
+
     if decide_hand_winner(
         &state.completed_rounds,
         first_round_leader(state.dealer, &state.completed_rounds),
@@ -169,10 +173,6 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
     };
 
     if state.next_player != expected_next_player {
-        return Err(EngineError::InvalidInitialState);
-    }
-
-    if !live_bidding_reachable(state) {
         return Err(EngineError::InvalidInitialState);
     }
 
