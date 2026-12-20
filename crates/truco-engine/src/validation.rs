@@ -19,6 +19,9 @@ pub(crate) fn validate_exported_normalized_state(
     hand_winner: Option<Player>,
     match_winner: Option<Player>,
 ) -> Result<(), EngineError> {
+    if match_winner.is_some_and(|player| !is_player(player)) {
+        return Err(EngineError::InvalidInitialState);
+    }
     if let Some(winner) = hand_winner {
         validate_finished_normalized_state(state, winner, match_winner)
     } else {
