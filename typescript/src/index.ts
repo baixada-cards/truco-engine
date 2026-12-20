@@ -446,7 +446,7 @@ export class Engine {
 
   playerView(player: Player): PlayerHandView {
     if (!isPlayer(player)) {
-      throw new TrucoEngineError('INVALID_INITIAL_STATE')
+      throw new TrucoEngineError('INVALID_PLAYER')
     }
 
     return {
@@ -797,9 +797,7 @@ function executeFixtureStep(engine: Engine, step: FixtureStep): void {
 
 function normalizeState(input: GameState): GameState {
   const state = clone(input)
-  if (state.last_raised_by != null && !isPlayer(state.last_raised_by)) {
-    throw new TrucoEngineError('INVALID_INITIAL_STATE')
-  }
+  validateStatePlayers(state)
   if (state.last_raised_by == null) {
     state.last_raised_by = state.pending_raise?.raised_by ?? null
   }
@@ -826,6 +824,9 @@ function validateExportedNormalizedState(
   handWinner: Player | null,
   matchWinner: Player | null,
 ): void {
+  if (matchWinner != null && !isPlayer(matchWinner)) {
+    throw new TrucoEngineError('INVALID_INITIAL_STATE')
+  }
   if (handWinner != null) {
     validateFinishedNormalizedState(state, handWinner, matchWinner)
     return
@@ -877,21 +878,9 @@ function validateNormalizedState(state: GameState): void {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
 
-  const actor = firstPlay == null ? expectedLeader : otherPlayer(expectedLeader)
-  const opening = state.completed_rounds.length === 0 && firstPlay == null
-  const accepted = RAISE_LADDER.findIndex(value => value === state.hand_value)
   const pendingRaise = state.pending_raise
   if (pendingRaise != null) {
-    // Counteroffers alternate from the player whose card turn is suspended.
-    const previous = RAISE_LADDER.findIndex(value => value === pendingRaise.previous_value)
-    const bidder = (previous - accepted) % 2 === 0 ? actor : otherPlayer(actor)
-    if (pendingRaise.raised_by !== bidder || (opening && accepted % 2 === 1)) {
-      throw new TrucoEngineError('INVALID_INITIAL_STATE')
-    }
     if (!raiseValueReachableFrom(state.hand_value, pendingRaise.previous_value)) {
-      throw new TrucoEngineError('INVALID_INITIAL_STATE')
-    }
-    if (!isPlayer(pendingRaise.raised_by)) {
       throw new TrucoEngineError('INVALID_INITIAL_STATE')
     }
     if (state.last_raised_by !== pendingRaise.raised_by) {
@@ -909,13 +898,6 @@ function validateNormalizedState(state: GameState): void {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
 
-  if (opening && pendingRaise == null && accepted > 0 && !scoreTriggersElevenHand(state.score)) {
-    const last = accepted % 2 === 1 ? actor : otherPlayer(actor)
-    if (state.last_raised_by !== last) {
-      throw new TrucoEngineError('INVALID_INITIAL_STATE')
-    }
-  }
-
   const decision = state.pending_decision
   if (decision != null) {
     const expectedDecisionPlayer = elevenHandDecisionPlayer(state.score)
@@ -927,6 +909,10 @@ function validateNormalizedState(state: GameState): void {
     ) {
       throw new TrucoEngineError('INVALID_INITIAL_STATE')
     }
+  }
+
+  if (!liveBiddingReachable(state)) {
+    throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
 
   if (decideHandWinner(state.completed_rounds, firstRoundLeader(state.dealer, state.completed_rounds)) != null) {
@@ -977,7 +963,11 @@ function validateFinishedNormalizedState(
     state.completed_rounds,
     firstRoundLeader(state.dealer, state.completed_rounds),
   )
-  if (resolvedWinner != null && resolvedWinner !== handWinner) {
+  if (resolvedWinner != null && (resolvedWinner !== handWinner || state.current_round.plays.length !== 0)) {
+    throw new TrucoEngineError('INVALID_INITIAL_STATE')
+  }
+
+  if (!finishedBiddingReachable(state, handWinner)) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
 
@@ -986,17 +976,134 @@ function validateFinishedNormalizedState(
   }
 }
 
-function validateSharedNormalizedState(state: GameState): void {
+// At the opening card turn, only the leader can initiate bidding.
+// Once a card has been played, either seat could have initiated bidding.
+function acceptedRaisers(state: GameState, raisesAllowed: boolean): (Player | null)[] {
+  if (!raisesAllowed) {
+    return state.hand_value === ELEVEN_AUTO_HAND_VALUE ? [null] : []
+  }
+  if (state.hand_value === INITIAL_HAND_VALUE) {
+    return [null]
+  }
+  if (state.completed_rounds.length > 0 || state.current_round.plays.length > 0) {
+    return [0, 1]
+  }
+  const steps = RAISE_LADDER.findIndex((value) => value === state.hand_value)
+  const opener = state.current_round.leader
+  return [steps % 2 === 1 ? opener : otherPlayer(opener)]
+}
+
+// An unanswered chain starts with the ordinary card actor and alternates seats.
+function pendingOffers(value: number, lastRaiser: Player | null, actor: Player): PendingRaise[] {
+  const offers: PendingRaise[] = []
+  if (lastRaiser === actor) {
+    return offers
+  }
+  let previous = value
+  let bidder = actor
+  for (let next = nextRaiseAfter(previous); next != null; next = nextRaiseAfter(previous)) {
+    offers.push({ previous_value: previous, to: next, raised_by: bidder })
+    previous = next
+    bidder = otherPlayer(bidder)
+  }
+  return offers
+}
+
+function ordinaryTurn(state: GameState): Player {
+  const lead = state.current_round.plays[0]
+  return lead == null ? state.current_round.leader : otherPlayer(lead.player)
+}
+
+function liveBiddingReachable(state: GameState): boolean {
+  if (state.pending_decision != null) {
+    return true
+  }
+  const raisesAllowed = !scoreTriggersElevenHand(state.score)
+  const actor = ordinaryTurn(state)
+  const pending = state.pending_raise
+  return acceptedRaisers(state, raisesAllowed).some((lastRaiser) => {
+    if (pending == null) {
+      return sameOptionalPlayer(lastRaiser, state.last_raised_by)
+    }
+    return raisesAllowed && pendingOffers(state.hand_value, lastRaiser, actor).some((offer) =>
+      offer.previous_value === pending.previous_value
+      && offer.to === pending.to
+      && offer.raised_by === pending.raised_by)
+  })
+}
+
+function finishedBiddingReachable(state: GameState, winner: Player): boolean {
+  const loser = otherPlayer(winner)
+  const winnerScore = state.score[winner]
+  const loserScore = state.score[loser]
+  if (loserScore >= MATCH_TARGET) {
+    return false
+  }
+  const resolved = decideHandWinner(
+    state.completed_rounds,
+    firstRoundLeader(state.dealer, state.completed_rounds),
+  ) != null
+  const actor = ordinaryTurn(state)
+  for (let priorWinnerScore = 0; priorWinnerScore < MATCH_TARGET; priorWinnerScore += 1) {
+    const priorScore = { ...state.score, [winner]: priorWinnerScore }
+    const awardMatches = (award: number) => Math.min(MATCH_TARGET, priorWinnerScore + award) === winnerScore
+    // Folding at eleven may end the hand before any play at the initial stake.
+    if (!resolved
+      && state.completed_rounds.length === 0
+      && state.current_round.plays.length === 0
+      && elevenHandDecisionPlayer(priorScore) === loser
+      && state.hand_value === INITIAL_HAND_VALUE
+      && awardMatches(elevenFoldAward())) {
+      return true
+    }
+    const raisesAllowed = !scoreTriggersElevenHand(priorScore)
+    for (const lastRaiser of acceptedRaisers(state, raisesAllowed)) {
+      if ((resolved || actor !== winner)
+        && sameOptionalPlayer(lastRaiser, state.last_raised_by)
+        && awardMatches(state.hand_value)) {
+        return true
+      }
+      if (!resolved && raisesAllowed) {
+        for (const offer of pendingOffers(state.hand_value, lastRaiser, actor)) {
+          const terminalRaiser = state.hand_value === INITIAL_HAND_VALUE ? null : offer.raised_by
+          if (offer.raised_by === winner
+            && sameOptionalPlayer(terminalRaiser, state.last_raised_by)
+            && awardMatches(offer.previous_value)) {
+            return true
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
+// Validate all supplied player identifiers before normalization can erase them
+// or use them to select a private hand.
+function validateStatePlayers(state: GameState): void {
   if (
     !isPlayer(state.dealer)
     || !isPlayer(state.current_round.leader)
     || (state.next_player != null && !isPlayer(state.next_player))
     || (state.last_raised_by != null && !isPlayer(state.last_raised_by))
+    || (state.pending_raise != null && !isPlayer(state.pending_raise.raised_by))
+    || (state.pending_decision != null && !isPlayer(state.pending_decision.player))
+    || state.current_round.plays.some((play) => !isPlayer(play.player))
+    || state.completed_rounds.some((round) => (
+      !isPlayer(round.leader)
+      || (round.winner != null && !isPlayer(round.winner))
+      || (round.plays ?? []).some((play) => !isPlayer(play.player))
+    ))
   ) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
+}
 
-  if (state.score[0] > MATCH_TARGET || state.score[1] > MATCH_TARGET) {
+function validateSharedNormalizedState(state: GameState): void {
+  if (
+    ![state.score[0], state.score[1]].every((score) => Number.isInteger(score) && score >= 0 && score <= MATCH_TARGET)
+    || (state.score[0] === MATCH_TARGET && state.score[1] === MATCH_TARGET)
+  ) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
   if (!(RAISE_LADDER as readonly number[]).includes(state.hand_value)) {
@@ -1008,23 +1115,20 @@ function validateSharedNormalizedState(state: GameState): void {
   if (state.pending_decision != null && state.pending_raise != null) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
-  if (state.current_round.plays.some((play) => !isPlayer(play.player))) {
+  if (state.completed_rounds.some((round) => !validCompletedRoundHistory(round, state))) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
-  if (state.completed_rounds.some((round) => (
-    !isPlayer(round.leader)
-    || (round.winner != null && !isPlayer(round.winner))
-    || !validCompletedRoundHistory(round, state)
-  ))) {
+  if (state.completed_rounds.length === 3
+    && decideHandWinner(state.completed_rounds.slice(0, 2), state.completed_rounds[0]!.leader) != null) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
+  validateRoundLeaderChain(state)
   const firstRoundPlays = state.completed_rounds.length === 0
     ? state.current_round.plays
     : state.completed_rounds[0]?.plays ?? []
   if (firstRoundPlays.some((play) => play.visibility === 'down')) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
-  validateRoundLeaderChain(state)
   if (hasDuplicatePhysicalCards(state) || hasDuplicateCardIds(state)) {
     throw new TrucoEngineError('INVALID_INITIAL_STATE')
   }
