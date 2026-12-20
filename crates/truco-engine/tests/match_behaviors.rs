@@ -168,3 +168,54 @@ fn match_requires_active_hand_for_delegated_actions() {
 
     assert_eq!(error, EngineError::NoActiveHand);
 }
+
+#[test]
+fn rejects_invalid_scores_even_without_a_current_hand() {
+    for (score, winner) in [
+        (Score { zero: 13, one: 0 }, Some(0)),
+        (Score { zero: 0, one: 13 }, Some(1)),
+        (Score { zero: 12, one: 12 }, Some(0)),
+    ] {
+        assert_eq!(
+            Match::new(1, score.clone()).unwrap_err(),
+            EngineError::InvalidInitialState
+        );
+        let exported = truco_engine::MatchState {
+            next_dealer: 1,
+            score,
+            winner,
+            current_hand: None,
+        };
+        assert_eq!(
+            Match::from_state(exported).unwrap_err(),
+            EngineError::InvalidInitialState
+        );
+    }
+}
+
+#[test]
+fn invalid_exported_winner_precedes_a_decided_board() {
+    let mut game = Match::new(1, Score { zero: 0, one: 0 }).unwrap();
+    game.start_hand(sample_turnup(), sample_hands()).unwrap();
+    for id in ["p0c0", "p1c1", "p0c1", "p1c2"] {
+        game.apply_action_for_current_player(&Action::PlayFaceUp { card_id: id.into() })
+            .unwrap();
+    }
+    let mut saved = game.export_state();
+    saved.score = Score { zero: 0, one: 0 };
+    saved.next_dealer = 1;
+    let hand = saved.current_hand.as_mut().unwrap();
+    assert_eq!(hand.hand_winner, Some(0));
+    hand.state.score = saved.score.clone();
+    hand.state.next_player = Some(0);
+    hand.hand_winner = None;
+    for winner in [None, Some(0), Some(1), Some(2), Some(255)] {
+        saved.current_hand.as_mut().unwrap().match_winner = winner;
+        let expected = if winner.is_some_and(|p| p > 1) {
+            EngineError::InvalidInitialState
+        } else {
+            EngineError::HandAlreadyDecided
+        };
+        assert_eq!(Match::from_state(saved.clone()).unwrap_err(), expected);
+    }
+}

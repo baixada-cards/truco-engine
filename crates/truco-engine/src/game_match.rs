@@ -1,6 +1,7 @@
 use crate::{
     match_types::{MatchSnapshot, MatchState, PlayerMatchView},
     rules::{other_player, score_winner},
+    validation::validate_score,
     Action, Engine, EngineError, Hands, Player, Score, Turnup,
 };
 
@@ -14,6 +15,7 @@ pub struct Match {
 
 impl Match {
     pub fn from_state(state: MatchState) -> Result<Self, EngineError> {
+        validate_score(&state.score)?;
         if !matches!(state.next_dealer, 0 | 1) {
             return Err(EngineError::InvalidInitialState);
         }
@@ -57,6 +59,7 @@ impl Match {
     }
 
     pub fn new(starting_dealer: Player, score: Score) -> Result<Self, EngineError> {
+        validate_score(&score)?;
         if !matches!(starting_dealer, 0 | 1) {
             return Err(EngineError::InvalidInitialState);
         }

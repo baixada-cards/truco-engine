@@ -10,7 +10,8 @@ use crate::{
     },
     state::Visibility,
     validation::{
-        normalize_state, player_hand_mut, validate_exported_engine_state, validate_normalized_state,
+        normalize_state, player_hand_mut, validate_exported_normalized_state,
+        validate_normalized_state,
     },
     Action, CompletedRound, CurrentRound, EngineError, GameState, Hands, PendingDecision,
     PendingDecisionKind, PendingRaise, PlayedCard, Player, Score, Turnup, MATCH_TARGET,
@@ -70,7 +71,7 @@ impl Engine {
     /// hand is still at its initial value with no raise pending). The state
     /// observable through [`Engine::state`] is the normalized one.
     pub fn from_state(state: GameState) -> Result<Self, EngineError> {
-        let state = normalize_state(state);
+        let state = normalize_state(state)?;
         validate_normalized_state(&state)?;
         let first_round_leader = first_round_leader(state.dealer, &state.completed_rounds);
         Ok(Self {
@@ -82,8 +83,8 @@ impl Engine {
     }
 
     pub fn from_exported_state(exported: EngineState) -> Result<Self, EngineError> {
-        let state = normalize_state(exported.state);
-        validate_exported_engine_state(&state, exported.hand_winner, exported.match_winner)?;
+        let state = normalize_state(exported.state)?;
+        validate_exported_normalized_state(&state, exported.hand_winner, exported.match_winner)?;
         let match_winner = score_winner(&state.score);
         if exported.match_winner != match_winner {
             return Err(EngineError::InvalidInitialState);

@@ -2,25 +2,30 @@ use crate::rules::{
     both_players_on_eleven, compare_plays, decide_hand_winner, eleven_hand_decision_player,
     expected_round_leader, first_round_leader, next_raise_after, other_player,
     score_triggers_eleven_hand, score_winner, starting_hand_value, ELEVEN_AUTO_HAND_VALUE,
+    ELEVEN_FOLD_AWARD,
 };
 use crate::state::Visibility;
-use crate::{Card, EngineError, GameState, Player, INITIAL_HAND_VALUE, MATCH_TARGET, RAISE_LADDER};
+use crate::{
+    Card, EngineError, GameState, Player, Score, INITIAL_HAND_VALUE, MATCH_TARGET, RAISE_LADDER,
+};
 
 pub fn validate_state(state: &GameState) -> Result<(), EngineError> {
-    let state = normalize_state(state.clone());
+    let state = normalize_state(state.clone())?;
     validate_normalized_state(&state)
 }
 
-pub(crate) fn validate_exported_engine_state(
+pub(crate) fn validate_exported_normalized_state(
     state: &GameState,
     hand_winner: Option<Player>,
     match_winner: Option<Player>,
 ) -> Result<(), EngineError> {
-    let state = normalize_state(state.clone());
+    if match_winner.is_some_and(|player| !is_player(player)) {
+        return Err(EngineError::InvalidInitialState);
+    }
     if let Some(winner) = hand_winner {
-        validate_finished_normalized_state(&state, winner, match_winner)
+        validate_finished_normalized_state(state, winner, match_winner)
     } else {
-        validate_normalized_state(&state)?;
+        validate_normalized_state(state)?;
         if score_winner(&state.score).is_some() || match_winner.is_some() {
             return Err(EngineError::InvalidInitialState);
         }
@@ -28,7 +33,8 @@ pub(crate) fn validate_exported_engine_state(
     }
 }
 
-pub(crate) fn normalize_state(mut state: GameState) -> GameState {
+pub(crate) fn normalize_state(mut state: GameState) -> Result<GameState, EngineError> {
+    validate_state_players(&state)?;
     if state.last_raised_by.is_none() {
         state.last_raised_by = state
             .pending_raise
@@ -39,20 +45,22 @@ pub(crate) fn normalize_state(mut state: GameState) -> GameState {
         state.last_raised_by = None;
     }
 
-    let played_cards: Vec<(Player, std::sync::Arc<str>)> = state
+    let played_cards: Vec<(Player, Card)> = state
         .current_round
         .plays
         .iter()
-        .filter(|play| is_player(play.player))
-        .map(|play| (play.player, play.card.id.clone()))
+        .map(|play| (play.player, play.card.clone()))
         .collect();
-    for (player, card_id) in played_cards {
+    for (player, played_card) in played_cards {
         let hand = player_hand_mut(&mut state, player);
-        if let Some(index) = hand.iter().position(|card| card.id == card_id) {
+        if let Some(index) = hand.iter().position(|card| card.id == played_card.id) {
+            if hand[index] != played_card {
+                return Err(EngineError::InvalidInitialState);
+            }
             hand.remove(index);
         }
     }
-    state
+    Ok(state)
 }
 
 pub(crate) fn player_hand_mut(
@@ -86,7 +94,9 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
     // Raises are forbidden for the whole hand whenever any player is on 11,
     // and a one-player-at-11 hand is worth 1 only while the decision is open
     // (accepting makes it 3; folding ends it).
-    if score_triggers_eleven_hand(&state.score) && state.pending_raise.is_some() {
+    if score_triggers_eleven_hand(&state.score)
+        && (state.pending_raise.is_some() || state.last_raised_by.is_some())
+    {
         return Err(EngineError::InvalidInitialState);
     }
     if eleven_hand_decision_player(&state.score).is_some() {
@@ -115,9 +125,6 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
         if !raise_value_reachable_from(state.hand_value, pending_raise.previous_value) {
             return Err(EngineError::InvalidInitialState);
         }
-        if !is_player(pending_raise.raised_by) {
-            return Err(EngineError::InvalidInitialState);
-        }
         if state.last_raised_by != Some(pending_raise.raised_by) {
             return Err(EngineError::InvalidInitialState);
         }
@@ -143,6 +150,10 @@ pub(crate) fn validate_normalized_state(state: &GameState) -> Result<(), EngineE
         {
             return Err(EngineError::InvalidInitialState);
         }
+    }
+
+    if !live_bidding_reachable(state) {
+        return Err(EngineError::InvalidInitialState);
     }
 
     if decide_hand_winner(
@@ -200,9 +211,13 @@ fn validate_finished_normalized_state(
         &state.completed_rounds,
         first_round_leader(state.dealer, &state.completed_rounds),
     ) {
-        if resolved_winner != hand_winner {
+        if resolved_winner != hand_winner || !state.current_round.plays.is_empty() {
             return Err(EngineError::InvalidInitialState);
         }
+    }
+
+    if !finished_bidding_reachable(state, hand_winner) {
+        return Err(EngineError::InvalidInitialState);
     }
 
     if match_winner != score_winner(&state.score) {
@@ -212,19 +227,197 @@ fn validate_finished_normalized_state(
     Ok(())
 }
 
-fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError> {
+/// Possible last raisers of the accepted stake at the final card turn. Before
+/// any card is played, the opening leader starts the alternating raise chain.
+/// Once a card has been played, either seat has had a card turn on which to
+/// start it. Thus a single witness chain suffices for any reachable metadata.
+fn accepted_raisers(state: &GameState, raises_allowed: bool) -> Vec<Option<Player>> {
+    if !raises_allowed {
+        return if state.hand_value == ELEVEN_AUTO_HAND_VALUE {
+            vec![None]
+        } else {
+            vec![]
+        };
+    }
+    if state.hand_value == INITIAL_HAND_VALUE {
+        return vec![None];
+    }
+    if !state.completed_rounds.is_empty() || !state.current_round.plays.is_empty() {
+        return vec![Some(0), Some(1)];
+    }
+    let steps = RAISE_LADDER
+        .iter()
+        .position(|&value| value == state.hand_value)
+        .expect("stake was validated before bidding reachability");
+    let opener = state.current_round.leader;
+    vec![Some(if steps % 2 == 1 {
+        opener
+    } else {
+        other_player(opener)
+    })]
+}
+
+/// Offers achievable in one unanswered raise chain, which necessarily starts
+/// with the normal card actor and alternates seats along the ladder.
+fn pending_offers(value: u8, last_raiser: Option<Player>, actor: Player) -> Vec<(u8, u8, Player)> {
+    let mut offers = Vec::new();
+    if last_raiser == Some(actor) {
+        return offers;
+    }
+    let mut previous = value;
+    let mut bidder = actor;
+    while let Some(next) = next_raise_after(previous) {
+        offers.push((previous, next, bidder));
+        previous = next;
+        bidder = other_player(bidder);
+    }
+    offers
+}
+
+fn ordinary_turn(state: &GameState) -> Player {
+    state
+        .current_round
+        .plays
+        .first()
+        .map_or(state.current_round.leader, |play| other_player(play.player))
+}
+
+fn live_bidding_reachable(state: &GameState) -> bool {
+    if state.pending_decision.is_some() {
+        // The decision and its stake/actor/no-play constraints were checked above.
+        return true;
+    }
+    let raises_allowed = !score_triggers_eleven_hand(&state.score);
+    let actor = ordinary_turn(state);
+    accepted_raisers(state, raises_allowed)
+        .into_iter()
+        .any(|last_raiser| match &state.pending_raise {
+            Some(pending) => {
+                raises_allowed
+                    && pending_offers(state.hand_value, last_raiser, actor).contains(&(
+                        pending.previous_value,
+                        pending.to,
+                        pending.raised_by,
+                    ))
+            }
+            None => last_raiser == state.last_raised_by,
+        })
+}
+
+fn finished_bidding_reachable(state: &GameState, winner: Player) -> bool {
+    let (winner_score, loser_score) = if winner == 0 {
+        (state.score.zero, state.score.one)
+    } else {
+        (state.score.one, state.score.zero)
+    };
+    if loser_score >= MATCH_TARGET {
+        return false;
+    }
+    let resolved = decide_hand_winner(
+        &state.completed_rounds,
+        first_round_leader(state.dealer, &state.completed_rounds),
+    )
+    .is_some();
+    let actor = ordinary_turn(state);
+    for prior_winner_score in 0..MATCH_TARGET {
+        let prior_score = if winner == 0 {
+            Score {
+                zero: prior_winner_score,
+                one: loser_score,
+            }
+        } else {
+            Score {
+                zero: loser_score,
+                one: prior_winner_score,
+            }
+        };
+        let award_matches =
+            |award: u8| (prior_winner_score + award).min(MATCH_TARGET) == winner_score;
+        // A single player on eleven may fold or concede before any card play.
+        if !resolved
+            && state.completed_rounds.is_empty()
+            && state.current_round.plays.is_empty()
+            && eleven_hand_decision_player(&prior_score) == Some(other_player(winner))
+            && state.hand_value == INITIAL_HAND_VALUE
+            && award_matches(ELEVEN_FOLD_AWARD)
+        {
+            return true;
+        }
+        let raises_allowed = !score_triggers_eleven_hand(&prior_score);
+        for last_raiser in accepted_raisers(state, raises_allowed) {
+            if (resolved || actor != winner)
+                && last_raiser == state.last_raised_by
+                && award_matches(state.hand_value)
+            {
+                return true;
+            }
+            if !resolved && raises_allowed {
+                for (previous_value, _, bidder) in
+                    pending_offers(state.hand_value, last_raiser, actor)
+                {
+                    // Folding/conceding a pending offer awards its immediately
+                    // preceding step. At the initial stake the importer clears
+                    // the recorded last proposer, including on finished hands.
+                    let terminal_raiser =
+                        (state.hand_value != INITIAL_HAND_VALUE).then_some(bidder);
+                    if bidder == winner
+                        && terminal_raiser == state.last_raised_by
+                        && award_matches(previous_value)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Check player identifiers before normalization can discard any metadata or
+/// use a player to index a hand.
+fn validate_state_players(state: &GameState) -> Result<(), EngineError> {
     if !is_player(state.dealer)
         || !is_player(state.current_round.leader)
         || state.next_player.is_some_and(|player| !is_player(player))
         || state
             .last_raised_by
             .is_some_and(|player| !is_player(player))
+        || state
+            .pending_raise
+            .as_ref()
+            .is_some_and(|raise| !is_player(raise.raised_by))
+        || state
+            .pending_decision
+            .as_ref()
+            .is_some_and(|decision| !is_player(decision.player))
+        || state
+            .current_round
+            .plays
+            .iter()
+            .any(|play| !is_player(play.player))
+        || state.completed_rounds.iter().any(|round| {
+            !is_player(round.leader)
+                || round.winner.is_some_and(|winner| !is_player(winner))
+                || round.plays.iter().any(|play| !is_player(play.player))
+        })
     {
         return Err(EngineError::InvalidInitialState);
     }
-    if state.score.zero > MATCH_TARGET || state.score.one > MATCH_TARGET {
+    Ok(())
+}
+
+pub(crate) fn validate_score(score: &Score) -> Result<(), EngineError> {
+    if score.zero > MATCH_TARGET
+        || score.one > MATCH_TARGET
+        || (score.zero == MATCH_TARGET && score.one == MATCH_TARGET)
+    {
         return Err(EngineError::InvalidInitialState);
     }
+    Ok(())
+}
+
+fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError> {
+    validate_score(&state.score)?;
     if !RAISE_LADDER.contains(&state.hand_value) {
         return Err(EngineError::InvalidInitialState);
     }
@@ -235,18 +428,20 @@ fn validate_shared_normalized_state(state: &GameState) -> Result<(), EngineError
         return Err(EngineError::InvalidInitialState);
     }
     if state
-        .current_round
-        .plays
+        .completed_rounds
         .iter()
-        .any(|play| !is_player(play.player))
+        .any(|round| !valid_completed_round_history(round, state))
     {
         return Err(EngineError::InvalidInitialState);
     }
-    if state.completed_rounds.iter().any(|round| {
-        !is_player(round.leader)
-            || round.winner.is_some_and(|winner| !is_player(winner))
-            || !valid_completed_round_history(round, state)
-    }) {
+    // A hand cannot produce a third round if the first two already decided it.
+    if state.completed_rounds.len() == 3
+        && decide_hand_winner(
+            &state.completed_rounds[..2],
+            state.completed_rounds[0].leader,
+        )
+        .is_some()
+    {
         return Err(EngineError::InvalidInitialState);
     }
     validate_round_leader_chain(state)?;

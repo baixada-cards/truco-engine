@@ -204,7 +204,7 @@ fn concede_hand_awards_current_hand_value_to_opponent() {
         },
         "completed_rounds": [],
         "current_round": { "leader": 0, "plays": [] },
-        "last_raised_by": 1,
+        "last_raised_by": 0,
         "pending_raise": null
     }));
 
