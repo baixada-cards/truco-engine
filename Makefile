@@ -1,4 +1,4 @@
-.PHONY: check sync sync-spec rust python typescript
+.PHONY: check check-proof sync sync-spec rust python typescript
 
 sync:
 	sfw cargo fetch --locked
@@ -22,7 +22,11 @@ typescript: sync-spec
 	pnpm --dir typescript typecheck
 	pnpm --dir typescript test
 
+check-proof:
+	python3 -I .github/engine_gate.py "$$(git rev-parse origin/main)" "$$(git rev-parse HEAD)"
+
 check: sync-spec
+	python3 .github/test_verify_pr.py
 	python3 scripts/check_action_pins.py
 	python3 scripts/sync_spec.py --check
 	$(MAKE) rust

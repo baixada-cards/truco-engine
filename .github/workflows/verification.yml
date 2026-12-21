@@ -1,6 +1,6 @@
 name: Engine verification
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review, edited]
 
@@ -13,11 +13,10 @@ concurrency:
 env:
   BASE: ${{ github.event.pull_request.base.sha }}
   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   verify:
-    name: Inspect engine proof inputs
+    name: Engine proof
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -31,21 +30,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/verify_pr.py "$BASE" "$HEAD_SHA"
-
-  report:
-    needs: verify
-    if: always() && !cancelled()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      statuses: write
-    steps:
-      - name: Report proof status without checking out any files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.verify.result }}
-        run: |
-          state=failure
-          if [ "$RESULT" = success ]; then state=success; fi
-          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
-            -f context='Engine proof' -f state="$state" -f target_url="$RUN_URL"
