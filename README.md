@@ -107,6 +107,9 @@ Unchanged Rust and build inputs inherit the verified result, so changes to
 documentation, bindings or external tests normally finish this check in seconds.
 The exact input selection is in [the verifier](.github/engine_gate.py).
 
+To check committed changes locally, fetch `origin/main` and run `make check-proof`.
+CI always uses the verifier from the protected base.
+
 For changed inputs, ask a maintainer to review the exact head for private
 verification. After the Lean checks pass, commit the resulting
 `.github/engine-proof.sig` to the PR. The signature binds the previous and
