@@ -244,6 +244,11 @@ impl Engine {
                     .collect(),
             },
             pending_raise: self.state.pending_raise.clone(),
+            last_raised_by: if self.state.hand_value == 1 && self.state.pending_raise.is_none() {
+                None
+            } else {
+                self.state.last_raised_by
+            },
             pending_decision: self
                 .state
                 .pending_decision

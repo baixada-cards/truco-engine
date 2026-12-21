@@ -72,7 +72,9 @@ fn assert_same_observations(first: &Match, second: &Match) {
 fn save_load_preserves_future_behavior_through_fold_and_eleven_hand() {
     let mut original = Match::new(1, Score { zero: 10, one: 0 }).unwrap();
     original.start_hand(turnup(), hands()).unwrap();
+    assert_eq!(original.public_view().hand.unwrap().last_raised_by, None);
     original.apply_action(0, &Action::Raise { to: 3 }).unwrap();
+    assert_eq!(original.public_view().hand.unwrap().last_raised_by, Some(0));
 
     let saved = original.export_state();
     let mut resumed = Match::from_state(saved.clone()).unwrap();
@@ -98,6 +100,7 @@ fn save_load_preserves_future_behavior_through_fold_and_eleven_hand() {
     assert_eq!(original.export_state(), resumed.export_state());
     assert_eq!(original.score(), &Score { zero: 11, one: 0 });
     assert_eq!(original.dealer_for_next_hand(), 0);
+    assert_eq!(original.public_view().hand.unwrap().last_raised_by, None);
 
     // A terminal stake-one fold retains the last raiser in the running
     // engine; restoration canonicalizes that historical field.
@@ -206,6 +209,10 @@ fn assert_exchanged(first: &Match, second: &Match) {
     let state = exchanged(first.export_state());
     assert_eq!(state, second.export_state());
     assert_same_observations(&Match::from_state(state).unwrap(), second);
+    assert_eq!(
+        first.public_view().hand.unwrap().last_raised_by.map(other),
+        second.public_view().hand.unwrap().last_raised_by
+    );
     for player in [0, 1] {
         assert_eq!(
             first.legal_actions(player),
