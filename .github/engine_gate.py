@@ -25,6 +25,10 @@ def inputs(repo, commit):
     # Git entries include mode, type, object ID and raw path. Include whole
     # build trees and additions, not just files currently read by extractors.
     entries = git(repo, "ls-tree", "-rz", revision(commit)).split(b"\0")
+    return fingerprint(entries)
+
+
+def fingerprint(entries):
     digest = hashlib.sha256()
     for entry in filter(None, entries):
         path = entry.split(b"\t", 1)[1]
