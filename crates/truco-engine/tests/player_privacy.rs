@@ -34,7 +34,7 @@ fn play_up(id: &str) -> Action {
 }
 
 #[test]
-fn identical_snapshots_can_have_different_raise_eligibility() {
+fn snapshots_distinguish_raise_eligibility_by_public_last_raiser() {
     let mut leader_raised = deal();
     let mut follower_raised = leader_raised.clone();
 
@@ -54,10 +54,15 @@ fn identical_snapshots_can_have_different_raise_eligibility() {
     assert_eq!(follower_raised.current_player(), Some(1));
     assert_eq!(leader_raised.state().last_raised_by, Some(0));
     assert_eq!(follower_raised.state().last_raised_by, Some(1));
-    assert_eq!(
-        leader_raised.player_view(1).unwrap(),
-        follower_raised.player_view(1).unwrap()
-    );
+    for player in [0, 1] {
+        let mut leader_view = leader_raised.player_view(player).unwrap();
+        let follower_view = follower_raised.player_view(player).unwrap();
+        assert_eq!(leader_view.public_state.last_raised_by, Some(0));
+        assert_eq!(follower_view.public_state.last_raised_by, Some(1));
+        assert_ne!(leader_view, follower_view);
+        leader_view.public_state.last_raised_by = Some(1);
+        assert_eq!(leader_view, follower_view);
+    }
 
     let next_raise = Action::Raise { to: 6 };
     assert!(leader_raised

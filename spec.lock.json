@@ -1,7 +1,7 @@
 {
   "format": "truco-spec-lock/v1",
   "repository": "https://github.com/baixada-cards/truco-spec.git",
-  "revision": "89d6ac566e95427c0150c979a7ba716d9f62d286",
-  "spec_manifest_sha256": "c753332c1f32db0b268e3db0508778610f9b58c4c7d14933c33ab39269cfef61",
-  "version": "1.0.0-rc.1"
+  "revision": "7677beef2798298b9b9e96278c4afe9decac687b",
+  "spec_manifest_sha256": "def81199546bfc55922ff98aa880dd518492653ad28642e252678a3dc1ae0d9f",
+  "version": "2.0.0-rc.1"
 }

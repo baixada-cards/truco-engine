@@ -12,6 +12,8 @@ pub struct PublicState {
     pub completed_rounds: Vec<PublicCompletedRound>,
     pub current_round: PublicRound,
     pub pending_raise: Option<PendingRaise>,
+    #[serde(default)]
+    pub last_raised_by: Option<Player>,
     pub pending_decision: Option<PublicDecision>,
 }
 

@@ -116,6 +116,7 @@ export interface PublicState {
   completed_rounds: PublicCompletedRound[]
   current_round: PublicRound
   pending_raise: PendingRaise | null
+  last_raised_by: Player | null
   pending_decision: PublicDecision | null
 }
 
@@ -431,6 +432,9 @@ export class Engine {
         }),
       },
       pending_raise: this.stateValue.pending_raise == null ? null : clone(this.stateValue.pending_raise),
+      last_raised_by: this.stateValue.hand_value === 1 && this.stateValue.pending_raise == null
+        ? null
+        : this.stateValue.last_raised_by ?? null,
       pending_decision: this.stateValue.pending_decision == null
         ? null
         : {

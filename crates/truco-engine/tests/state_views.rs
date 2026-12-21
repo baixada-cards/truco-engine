@@ -165,6 +165,10 @@ fn api_match_player_view_serializes_cleanly() {
         .expect("player view should serialize");
 
     assert_eq!(view["player"], json!(0));
+    assert_eq!(
+        view["hand"]["public_state"].get("last_raised_by"),
+        Some(&json!(null))
+    );
     assert_eq!(view["score"], json!({ "0": 0, "1": 0 }));
     assert_eq!(view["hand"]["hand"].as_array().expect("hand list").len(), 3);
 }
@@ -285,6 +289,11 @@ fn exported_state_includes_last_raised_by_after_accepted_raise() {
 
     let exported = engine.export_state();
     assert_eq!(exported.state.last_raised_by, Some(0));
+    assert_eq!(engine.public_state().last_raised_by, Some(0));
+    let mut legacy = engine.public_state_value().unwrap();
+    legacy.as_object_mut().unwrap().remove("last_raised_by");
+    let legacy: truco_engine::PublicState = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy.last_raised_by, None);
 }
 
 #[test]
@@ -321,6 +330,7 @@ fn pending_raise_state_without_last_raised_by_normalizes_on_load() {
     .expect("legacy pending-raise state should load");
 
     assert_eq!(engine.state().last_raised_by, Some(0));
+    assert_eq!(engine.public_state().last_raised_by, Some(0));
 }
 
 #[test]

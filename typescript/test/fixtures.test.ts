@@ -54,6 +54,52 @@ function restorePublicState(engine: Engine): EngineState {
   return restored.exportState()
 }
 
+test('last raiser is public and distinguishes histories with different raise eligibility', () => {
+  const leaderRaised = Engine.fromState(sampleState())
+  const followerRaised = Engine.fromState(sampleState())
+  assert.equal(leaderRaised.publicState().last_raised_by, null)
+
+  const play: Action = { type: 'play_face_up', card_id: 'p0c0' }
+  const raise: Action = { type: 'raise', to: 3 }
+  const accept: Action = { type: 'accept_raise' }
+  for (const action of [raise, accept, play]) {
+    leaderRaised.applyActionForCurrentPlayer(action)
+  }
+  for (const action of [play, raise, accept]) {
+    followerRaised.applyActionForCurrentPlayer(action)
+  }
+
+  for (const player of [0, 1] as const) {
+    const leader = leaderRaised.playerView(player)
+    const follower = followerRaised.playerView(player)
+    assert.equal(leader.public_state.last_raised_by, 0)
+    assert.equal(follower.public_state.last_raised_by, 1)
+    assert.notDeepEqual(leader, follower)
+    leader.public_state.last_raised_by = 1
+    assert.deepEqual(leader, follower)
+  }
+  const nextRaise: Action = { type: 'raise', to: 6 }
+  assert(leaderRaised.legalActions(1).some(action => action.type === 'raise' && action.to === nextRaise.to))
+  assert(!followerRaised.legalActions(1).some(action => action.type === 'raise' && action.to === nextRaise.to))
+  restorePublicState(leaderRaised)
+  restorePublicState(followerRaised)
+})
+
+test('last raiser projects pending bids and normalizes terminal stake-one folds', () => {
+  const engine = Engine.fromState(sampleState())
+  engine.applyActionForCurrentPlayer({ type: 'raise', to: 3 })
+  assert.equal(engine.publicState().last_raised_by, 0)
+  restorePublicState(engine)
+  engine.applyActionForCurrentPlayer({ type: 'raise', to: 6 })
+  assert.equal(engine.publicState().last_raised_by, 1)
+  restorePublicState(engine)
+  engine.applyActionForCurrentPlayer({ type: 'fold' })
+  assert.equal(engine.exportState().state.last_raised_by, 1)
+  assert.equal(engine.publicState().last_raised_by, null)
+  assert.equal(engine.playerView(1).public_state.last_raised_by, null)
+  assert.equal(restorePublicState(engine).state.last_raised_by, null)
+})
+
 test('finished hand import rejects missing awards and impossible match scores', () => {
   const engine = Engine.fromState(sampleState())
   engine.applyActionForCurrentPlayer({ type: 'concede_hand' })
