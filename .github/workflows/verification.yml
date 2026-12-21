@@ -1,0 +1,53 @@
+name: Engine verification
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+# Only the protected base supplies commands. Fetch the candidate as Git
+# objects without checking out any files or running any candidate code.
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: verify-engine-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Inspect engine proof inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Mark this exact head pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context='Engine proof' -f state=pending -f target_url="$RUN_URL"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Compare against protected main
+        id: verify
+        run: |
+          git fetch --depth=1 --no-tags origin "refs/pull/$NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          python3 -I .github/engine_gate.py "$BASE" "$HEAD_SHA"
+      - name: Report proof status
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.verify.outcome }}
+        run: |
+          state=failure
+          if [ "$RESULT" = success ]; then state=success; fi
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context='Engine proof' -f state="$state" -f target_url="$RUN_URL"

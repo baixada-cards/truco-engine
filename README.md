@@ -98,3 +98,18 @@ the relevant fixture suite passes in every maintained implementation.
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
+
+### Engine proof check
+
+Every PR into main needs **Engine proof** alongside the usual **Check**.
+The base branch compares Git objects without executing the proposed code.
+Unchanged Rust and build inputs inherit the verified result, so changes to
+documentation, bindings or external tests normally finish this check in seconds.
+The exact input selection is in [the verifier](.github/engine_gate.py).
+
+For changed inputs, ask a maintainer to review the exact head for private
+verification. After the Lean checks pass, commit the resulting
+`.github/engine-proof.sig` to the PR. The signature binds the previous and
+proposed input sets. A change to either requires a matching result. This
+also applies when rebasing across another engine change. Keep the PR up to
+date with main. No private credentials or proof sources belong in this repo.
