@@ -12,21 +12,59 @@ concurrency:
 
 env:
   BASE: ${{ github.event.pull_request.base.sha }}
-  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  RUSTUP_TOOLCHAIN: 1.94.0
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   verify:
     name: Engine proof
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Read candidate Git object metadata and verify the receipt
+      - name: Compare proposed proof inputs with the protected base
+        id: scope
+        run: |
+          git show "$BASE:.github/engine_gate.py" > "$RUNNER_TEMP/base_inputs.py"
+          python3 -I - "$RUNNER_TEMP/base_inputs.py" >> "$GITHUB_OUTPUT" <<'PYTHON'
+          import os, runpy, subprocess, sys
+          inputs = runpy.run_path(sys.argv[1])["inputs"]
+          base, head = os.environ["BASE"], os.environ["GITHUB_SHA"]
+          revision = subprocess.check_output(["git", "diff", "--name-only", base, head, "--", ".github/proof-revision"])
+          changed = bool(revision) or inputs(".", base) != inputs(".", head)
+          print("changed=" + str(changed).lower())
+          PYTHON
+      - name: Reuse verified base
+        if: steps.scope.outputs.changed == 'false'
+        run: echo "No engine proof inputs changed."
+      - name: Install the Lean toolchain manager
+        if: steps.scope.outputs.changed != 'false'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends elan
+          elan toolchain install "$(cat lean-toolchain)"
+          lean --version
+      - name: Install Socket Firewall
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/verify_pr.py "$BASE" "$HEAD_SHA"
+          SFW_SHA256: 4dc46b626a7c5b81c0b54e1984ee53be5a628dbfb2f55ab14e9b04c8a134db6a
+          SFW_URL: https://github.com/SocketDev/sfw-free/releases/download/v1.13.1/sfw-free-linux-x86_64
+        if: steps.scope.outputs.changed != 'false'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            "$SFW_URL" \
+            --output "$RUNNER_TEMP/sfw"
+          echo "$SFW_SHA256  $RUNNER_TEMP/sfw" | sha256sum --check -
+          install -m 0755 "$RUNNER_TEMP/sfw" "$RUNNER_TEMP/bin/sfw"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Prove the candidate and compare Rust with Lean
+        if: steps.scope.outputs.changed != 'false'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          bash .github/check-proof.sh

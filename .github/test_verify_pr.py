@@ -1,50 +1,21 @@
-"""Offline regression tests for the public PR verifier."""
-import base64
-import subprocess
+"""Check the proof input selection without a build or network access."""
 import unittest
-from unittest.mock import patch
 
-import verify_pr as pr
+from engine_gate import fingerprint
 
 
-class PullRequest(unittest.TestCase):
-    def setUp(self):
-        self.head = pr.gate.git(".", "rev-parse", "HEAD").decode().strip()
-        records = pr.gate.git(".", "ls-tree", "-rz", self.head)
-        entries = []
-        for line in filter(None, records.split(b"\0")):
-            meta, name = line.decode().split("\t", 1)
-            mode, kind, sha = meta.split()
-            if name != pr.gate.RECEIPT:
-                entries.append(dict(path=name, mode=mode, type=kind, sha=sha))
-        self.response = dict(truncated=False, tree=entries[::-1])
+class ProofInputs(unittest.TestCase):
+    def test_covered(self):
+        for path in ("Cargo.lock", "Cargo.toml", "crates/truco-engine/src/new.rs",
+                     ".cargo/config.toml", ".github/proof-revision", "spec.lock.json"):
+            with self.subTest(path=path):
+                self.assertNotEqual(fingerprint([]), fingerprint([b"blob\t" + path.encode()]))
 
-    def test_metadata_matches_git_with_unrelated_additions(self):
-        self.response["tree"].append(dict(path="tests/foo", mode="100644",
-                                          type="blob", sha="a" * 40))
-        with patch.object(pr, "api", return_value=self.response):
-            pr.main(self.head, self.head)
-
-    def test_incomplete_response_fails_closed(self):
-        self.response["truncated"] = True
-        with patch.object(pr, "api", return_value=self.response):
-            with self.assertRaises(ValueError):
-                pr.main(self.head, self.head)
-
-    def test_changed_source_needs_matching_receipt(self):
-        self.response["tree"].append(dict(path="crates/truco-engine/src/new.rs",
-                                          mode="100644", type="blob", sha="b" * 40))
-        with patch.object(pr, "api", return_value=self.response):
-            with self.assertRaises(SystemExit):
-                pr.main(self.head, self.head)
-        receipt = dict(path=pr.gate.RECEIPT, mode="100644", size=5,
-                       type="blob", sha="c" * 40)
-        self.response["tree"].append(receipt)
-        blob = dict(encoding="base64", sha=receipt["sha"],
-                    content=base64.b64encode(b"bogus").decode())
-        with patch.object(pr, "api", side_effect=[self.response, blob]):
-            with self.assertRaises(subprocess.CalledProcessError):
-                pr.main(self.head, self.head)
+    def test_unrelated(self):
+        for path in ("README.md", "tests/foo", "crates/truco-engine/tests/test.rs",
+                     "python/a.py", "typescript/index.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(fingerprint([]), fingerprint([b"blob\t" + path.encode()]))
 
 
 if __name__ == "__main__":
