@@ -47,8 +47,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends elan
-          elan toolchain install "$(cat lean-toolchain)"
-          lean --version
       - name: Install Socket Firewall
         env:
           SFW_SHA256: 4dc46b626a7c5b81c0b54e1984ee53be5a628dbfb2f55ab14e9b04c8a134db6a

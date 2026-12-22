@@ -21,5 +21,9 @@ fetch_input truco-engine-formal "$proof"
 printf 'Engine %s, spec %s, verifier %s\n' "$engine" "$spec" "$proof"
 (cd truco-engine && sfw cargo fetch --locked && python3 scripts/sync_spec.py --source ../truco-spec)
 cd truco-engine-formal
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  elan toolchain install "$(cat lean-toolchain)"
+fi
+lean --version
 printf '{"engine":"%s","spec":"%s"}\n' "$engine" "$spec" > engine.lock.json
 make check
