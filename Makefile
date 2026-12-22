@@ -23,7 +23,7 @@ typescript: sync-spec
 	pnpm --dir typescript test
 
 check-proof:
-	python3 -I .github/engine_gate.py "$$(git rev-parse origin/main)" "$$(git rev-parse HEAD)"
+	bash .github/check-proof.sh
 
 check: sync-spec
 	python3 .github/test_verify_pr.py
