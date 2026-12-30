@@ -36,6 +36,10 @@ updates:
       # Note the usual security argument does not apply: rand is built without
       # its serde feature here, so the UniformChar Deserialize fix in 0.9.5 is
       # not in a compiled code path.
+      # The pinned Lean verifier checks the exact serde_core source and lockfile.
+      # Update its proofs and revision together with the serde family.
+      - dependency-name: serde
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: rand
         versions:
           - ">= 0.9"
